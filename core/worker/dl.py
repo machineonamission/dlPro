@@ -83,6 +83,44 @@ else:
     print("WARNING: used version of yt-dlp does NOT support JS challenges.")
 
 
+# FIX: yt-dlp 2026.12.06 regression, fixed upstream post-release in
+# https://github.com/yt-dlp/yt-dlp/commit/7d45d62874a90582613c17733d5f8321429f5c46
+# Premium accounts try the tv_downgraded client FIRST, which needs a player JS
+# url from the config page https://www.youtube.com/tv. That page is only served
+# to a Cobalt (TV) User-Agent, but User-Agent is a forbidden header for fetch/XHR,
+# so dlPro's proxy can't spoof it -> YouTube serves a stub page with no ytcfg ->
+# _extract_player_responses crashes with TypeError on player_url=None.
+# Upstream's fix is to fall back to the player JS url in the webpage ytcfg,
+# so we monkey patch that fallback in. Harmless once stable yt-dlp ships the fix.
+try:
+    from yt_dlp.extractor.youtube._video import YoutubeIE
+
+    _orig_extract_player_responses = YoutubeIE._extract_player_responses
+
+    def patched_extract_player_responses(self, *args, **kwargs):
+        # stash the webpage ytcfg so _extract_player_url can fall back to it.
+        # webpage_ytcfg is the 5th arg (after self) in all known versions
+        self._dlpro_webpage_ytcfg = kwargs.get(
+            "webpage_ytcfg", args[4] if len(args) > 4 else None)
+        return _orig_extract_player_responses(self, *args, **kwargs)
+
+    YoutubeIE._extract_player_responses = patched_extract_player_responses
+
+    _orig_extract_player_url = YoutubeIE._extract_player_url
+
+    def patched_extract_player_url(self, *args, **kwargs):
+        url = _orig_extract_player_url(self, *args, **kwargs)
+        if url is None:
+            fallback = getattr(self, "_dlpro_webpage_ytcfg", None)
+            if fallback and fallback not in args:
+                url = _orig_extract_player_url(self, fallback, **kwargs)
+        return url
+
+    YoutubeIE._extract_player_url = patched_extract_player_url
+except ImportError:
+    print("WARNING: could not apply tv_downgraded player url patch to yt-dlp")
+
+
 # class dlProFFmpegPP(ffmpeg.FFmpegPostProcessor):
 #     @property
 #     def available(self):
